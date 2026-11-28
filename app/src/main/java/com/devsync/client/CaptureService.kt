@@ -16,7 +16,6 @@ import android.view.WindowManager
 import org.json.JSONObject
 import org.webrtc.DataChannel
 import org.webrtc.DefaultVideoDecoderFactory
-import org.webrtc.DefaultVideoEncoderFactory
 import org.webrtc.EglBase
 import org.webrtc.IceCandidate
 import org.webrtc.MediaConstraints
@@ -27,9 +26,11 @@ import org.webrtc.RtpReceiver
 import org.webrtc.ScreenCapturerAndroid
 import org.webrtc.SdpObserver
 import org.webrtc.SessionDescription
+import org.webrtc.SoftwareVideoEncoderFactory
 import org.webrtc.SurfaceTextureHelper
 import org.webrtc.VideoSource
 import org.webrtc.VideoTrack
+import java.util.concurrent.Executors
 
 class CaptureService : Service() {
 
@@ -44,6 +45,7 @@ class CaptureService : Service() {
     private val pending = ArrayList<IceCandidate>()
     private var remoteSet = false
     private var code = ""
+    private val pcExec = Executors.newSingleThreadExecutor()
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -90,7 +92,8 @@ class CaptureService : Service() {
             PeerConnectionFactory.InitializationOptions.builder(applicationContext).createInitializationOptions()
         )
         eglBase = EglBase.create()
-        val encoder = DefaultVideoEncoderFactory(eglBase.eglBaseContext, true, false)
+        // Software VP8 encoder avoids crashy hardware encoders on some chipsets.
+        val encoder = SoftwareVideoEncoderFactory()
         val decoder = DefaultVideoDecoderFactory(eglBase.eglBaseContext)
         factory = PeerConnectionFactory.builder()
             .setVideoEncoderFactory(encoder)
@@ -103,7 +106,7 @@ class CaptureService : Service() {
         wm.defaultDisplay.getRealMetrics(metrics)
         var w = metrics.widthPixels
         var h = metrics.heightPixels
-        val maxW = 720
+        val maxW = 540
         if (w > maxW) {
             val r = maxW.toFloat() / w
             w = maxW
@@ -121,16 +124,16 @@ class CaptureService : Service() {
         })
         capturer = cap
         cap.initialize(helper, applicationContext, src.capturerObserver)
-        cap.startCapture(w, h, 30)
+        cap.startCapture(w, h, 20)
         videoTrack = factory.createVideoTrack("screen0", src)
     }
 
     private fun startSignaling() {
         val s = Signaling("devsync$code", object : Signaling.Listener {
             override fun onOpen() {}
-            override fun onOffer(fromId: String, sdp: String) { handleOffer(fromId, sdp) }
+            override fun onOffer(fromId: String, sdp: String) { pcExec.execute { handleOffer(fromId, sdp) } }
             override fun onCandidate(c: IceCandidate) {
-                if (remoteSet) pc?.addIceCandidate(c) else pending.add(c)
+                pcExec.execute { if (remoteSet) pc?.addIceCandidate(c) else pending.add(c) }
             }
             override fun onError(msg: String) { SyncStatus.set("Signaling error: $msg") }
         })
@@ -208,6 +211,7 @@ class CaptureService : Service() {
         try { surfaceHelper?.dispose() } catch (_: Exception) {}
         try { videoSource?.dispose() } catch (_: Exception) {}
         try { pc?.close() } catch (_: Exception) {}
+        try { pcExec.shutdownNow() } catch (_: Exception) {}
         signaling?.close()
         super.onDestroy()
     }
