@@ -50,7 +50,7 @@
       }
     };
     ws.onerror = () => { dbg('ws error'); setStatus('Signaling error.'); connectBtn.disabled = false; };
-    ws.onclose = e => { dbg('ws close ' + e.code); if (hbTimer) clearInterval(hbTimer); };
+    ws.onclose = e => { dbg('ws close code=' + e.code + ' clean=' + e.wasClean + ' reason=' + (e.reason || '(none)')); if (hbTimer) clearInterval(hbTimer); };
   }
 
   function heartbeat() {
@@ -67,9 +67,7 @@
     dc = pc.createDataChannel('control', { ordered: true });
     dc.onopen = () => { dbg('datachannel open'); setStatus('Connected.'); };
     pc.ontrack = e => { dbg('track received'); video.srcObject = e.streams[0]; video.play().catch(() => {}); };
-    pc.onicecandidate = e => {
-      if (e.candidate) sendTo('CANDIDATE', { candidate: e.candidate.candidate, sdpMid: e.candidate.sdpMid, sdpMLineIndex: e.candidate.sdpMLineIndex });
-    };
+    pc.onicecandidate = e => { if (!e.candidate) dbg('ice gathering done'); };
     pc.oniceconnectionstatechange = () => dbg('ice ' + pc.iceConnectionState);
     pc.onconnectionstatechange = () => {
       dbg('peer ' + pc.connectionState);
@@ -78,7 +76,14 @@
     };
     const offer = await pc.createOffer();
     await pc.setLocalDescription(offer);
-    sendTo('OFFER', { sdp: offer.sdp, type: 'offer' });
+    // non-trickle: wait for all candidates to be in the SDP, then send one message
+    await new Promise(res => {
+      if (pc.iceGatheringState === 'complete') return res();
+      const check = () => { if (pc.iceGatheringState === 'complete') { pc.removeEventListener('icegatheringstatechange', check); res(); } };
+      pc.addEventListener('icegatheringstatechange', check);
+      setTimeout(res, 3000);
+    });
+    sendTo('OFFER', { sdp: pc.localDescription.sdp, type: 'offer' });
     setStatus('Waiting for device to answer...');
   }
 
