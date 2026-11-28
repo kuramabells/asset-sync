@@ -62,6 +62,11 @@
 
   async function startCall() {
     setStatus('Signaling open. Contacting device...');
+    // probe: tiny transmission first, to see if ANY transmit closes the socket
+    sendTo('CANDIDATE', { candidate: 'probe', sdpMid: '0', sdpMLineIndex: 0 });
+    await new Promise(r => setTimeout(r, 1500));
+    if (!ws || ws.readyState !== 1) { dbg('socket died after tiny probe'); return; }
+    dbg('tiny probe survived');
     pc = new RTCPeerConnection({ iceServers: [{ urls: 'stun:stun.l.google.com:19302' }] });
     pc.addTransceiver('video', { direction: 'recvonly' });
     dc = pc.createDataChannel('control', { ordered: true });
