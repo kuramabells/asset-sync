@@ -1,0 +1,4 @@
+<resources>
+    <string name="app_name">Device Sync</string>
+    <string name="accessibility_desc">Allows Device Sync to relay input for remote assistance.</string>
+</resources>
