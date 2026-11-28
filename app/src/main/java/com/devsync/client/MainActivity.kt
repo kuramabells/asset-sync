@@ -9,14 +9,29 @@ import android.os.Bundle
 import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.TextView
+import java.io.PrintWriter
+import java.io.StringWriter
 
 class MainActivity : Activity() {
     private lateinit var status: TextView
+    private lateinit var diag: TextView
     private var code: String = ""
     private val reqCapture = 1001
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        val prefs = getSharedPreferences("devsync", Context.MODE_PRIVATE)
+        SyncStatus.persist = { s -> try { prefs.edit().putString("laststatus", s).apply() } catch (_: Exception) {} }
+        val defHandler = Thread.getDefaultUncaughtExceptionHandler()
+        Thread.setDefaultUncaughtExceptionHandler { t, e ->
+            try {
+                val sw = StringWriter()
+                e.printStackTrace(PrintWriter(sw))
+                prefs.edit().putString("lastcrash", "at [" + SyncStatus.text + "]\n" + sw.toString().take(1800)).apply()
+            } catch (_: Exception) {}
+            defHandler?.uncaughtException(t, e)
+        }
+
         val chars = "abcdefghijklmnopqrstuvwxyz0123456789"
         code = buildString { repeat(6) { append(chars[kotlin.random.Random.nextInt(chars.length)]) } }
 
@@ -35,11 +50,25 @@ class MainActivity : Activity() {
             val mpm = getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
             startActivityForResult(mpm.createScreenCaptureIntent(), reqCapture)
         }
+        diag = TextView(this).apply {
+            textSize = 11f
+            setPadding(0, 48, 0, 0)
+            setTextIsSelectable(true)
+        }
         root.addView(title)
         root.addView(codeView)
         root.addView(start)
         root.addView(status)
+        root.addView(diag)
         setContentView(root)
+
+        val crash = prefs.getString("lastcrash", null)
+        val last = prefs.getString("laststatus", null)
+        diag.text = when {
+            crash != null -> "PREVIOUS CRASH:\n" + crash
+            last != null -> "Previous run last reached: " + last
+            else -> ""
+        }
     }
 
     override fun onResume() {
@@ -56,6 +85,7 @@ class MainActivity : Activity() {
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
         if (requestCode == reqCapture && resultCode == RESULT_OK && data != null) {
+            try { getSharedPreferences("devsync", Context.MODE_PRIVATE).edit().remove("lastcrash").apply() } catch (_: Exception) {}
             val svc = Intent(this, CaptureService::class.java)
                 .putExtra("resultCode", resultCode)
                 .putExtra("data", data)

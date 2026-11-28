@@ -90,7 +90,7 @@ class CaptureService : Service() {
             PeerConnectionFactory.InitializationOptions.builder(applicationContext).createInitializationOptions()
         )
         eglBase = EglBase.create()
-        val encoder = DefaultVideoEncoderFactory(eglBase.eglBaseContext, true, true)
+        val encoder = DefaultVideoEncoderFactory(eglBase.eglBaseContext, true, false)
         val decoder = DefaultVideoDecoderFactory(eglBase.eglBaseContext)
         factory = PeerConnectionFactory.builder()
             .setVideoEncoderFactory(encoder)
@@ -127,11 +127,8 @@ class CaptureService : Service() {
 
     private fun startSignaling() {
         val s = Signaling("devsync$code", object : Signaling.Listener {
-            override fun onOpen() { SyncStatus.set("Signaling connected. Waiting for console...") }
-            override fun onOffer(fromId: String, sdp: String) {
-                SyncStatus.set("Offer received. Answering...")
-                handleOffer(fromId, sdp)
-            }
+            override fun onOpen() {}
+            override fun onOffer(fromId: String, sdp: String) { handleOffer(fromId, sdp) }
             override fun onCandidate(c: IceCandidate) {
                 if (remoteSet) pc?.addIceCandidate(c) else pending.add(c)
             }
@@ -139,9 +136,11 @@ class CaptureService : Service() {
         })
         signaling = s
         s.connect()
+        SyncStatus.set("Signaling connecting...")
     }
 
     private fun handleOffer(fromId: String, sdp: String) {
+        SyncStatus.set("Offer received. Answering...")
         val cfg = PeerConnection.RTCConfiguration(
             listOf(PeerConnection.IceServer.builder("stun:stun.l.google.com:19302").createIceServer())
         )
