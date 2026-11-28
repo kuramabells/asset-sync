@@ -54,7 +54,13 @@ class CaptureService : Service() {
         val data = intent.getParcelableExtra<Intent>("data")
         startForegroundNotif()
         if (resultCode == Activity.RESULT_OK && data != null) {
-            initWebRtc(data)
+            try {
+                initWebRtc(data)
+            } catch (e: Exception) {
+                SyncStatus.set("Capture init failed: ${e.message}")
+                stopSelf()
+                return START_NOT_STICKY
+            }
             startSignaling()
         } else {
             stopSelf()
@@ -121,12 +127,15 @@ class CaptureService : Service() {
 
     private fun startSignaling() {
         val s = Signaling("devsync$code", object : Signaling.Listener {
-            override fun onOpen() {}
-            override fun onOffer(fromId: String, sdp: String) { handleOffer(fromId, sdp) }
+            override fun onOpen() { SyncStatus.set("Signaling connected. Waiting for console...") }
+            override fun onOffer(fromId: String, sdp: String) {
+                SyncStatus.set("Offer received. Answering...")
+                handleOffer(fromId, sdp)
+            }
             override fun onCandidate(c: IceCandidate) {
                 if (remoteSet) pc?.addIceCandidate(c) else pending.add(c)
             }
-            override fun onError(msg: String) {}
+            override fun onError(msg: String) { SyncStatus.set("Signaling error: $msg") }
         })
         signaling = s
         s.connect()
@@ -139,9 +148,9 @@ class CaptureService : Service() {
         cfg.sdpSemantics = PeerConnection.SdpSemantics.UNIFIED_PLAN
         pc = factory.createPeerConnection(cfg, object : PeerConnection.Observer {
             override fun onIceCandidate(c: IceCandidate) { signaling?.sendCandidate(fromId, c) }
-            override fun onDataChannel(dc: DataChannel) { observeControl(dc) }
+            override fun onDataChannel(dc: DataChannel) { SyncStatus.set("Control channel ready"); observeControl(dc) }
             override fun onSignalingChange(s: PeerConnection.SignalingState?) {}
-            override fun onIceConnectionChange(s: PeerConnection.IceConnectionState?) {}
+            override fun onIceConnectionChange(s: PeerConnection.IceConnectionState?) { SyncStatus.set("ICE: $s") }
             override fun onIceConnectionReceivingChange(b: Boolean) {}
             override fun onIceGatheringChange(s: PeerConnection.IceGatheringState?) {}
             override fun onIceCandidatesRemoved(c: Array<out IceCandidate>?) {}
@@ -149,11 +158,12 @@ class CaptureService : Service() {
             override fun onRemoveStream(s: MediaStream?) {}
             override fun onRenegotiationNeeded() {}
             override fun onAddTrack(r: RtpReceiver?, s: Array<out MediaStream>?) {}
+            override fun onConnectionChange(s: PeerConnection.PeerConnectionState?) { SyncStatus.set("Peer: $s") }
         })
-        videoTrack?.let { pc?.addTrack(it, listOf("stream0")) }
         val offer = SessionDescription(SessionDescription.Type.OFFER, sdp)
         pc?.setRemoteDescription(object : SdpObserver {
             override fun onSetSuccess() {
+                videoTrack?.let { pc?.addTrack(it, listOf("stream0")) }
                 remoteSet = true
                 for (c in pending) pc?.addIceCandidate(c)
                 pending.clear()
@@ -161,7 +171,7 @@ class CaptureService : Service() {
             }
             override fun onCreateSuccess(d: SessionDescription?) {}
             override fun onCreateFailure(e: String?) {}
-            override fun onSetFailure(e: String?) {}
+            override fun onSetFailure(e: String?) { SyncStatus.set("setRemote failed: $e") }
         }, offer)
     }
 
@@ -169,14 +179,14 @@ class CaptureService : Service() {
         pc?.createAnswer(object : SdpObserver {
             override fun onCreateSuccess(desc: SessionDescription) {
                 pc?.setLocalDescription(object : SdpObserver {
-                    override fun onSetSuccess() { signaling?.sendAnswer(toId, desc.description) }
+                    override fun onSetSuccess() { signaling?.sendAnswer(toId, desc.description); SyncStatus.set("Answer sent. Connecting...") }
                     override fun onCreateSuccess(d: SessionDescription?) {}
                     override fun onCreateFailure(e: String?) {}
-                    override fun onSetFailure(e: String?) {}
+                    override fun onSetFailure(e: String?) { SyncStatus.set("setLocal failed: $e") }
                 }, desc)
             }
             override fun onSetSuccess() {}
-            override fun onCreateFailure(e: String?) {}
+            override fun onCreateFailure(e: String?) { SyncStatus.set("answer failed: $e") }
             override fun onSetFailure(e: String?) {}
         }, MediaConstraints())
     }

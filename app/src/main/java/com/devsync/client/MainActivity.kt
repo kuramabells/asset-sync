@@ -42,6 +42,17 @@ class MainActivity : Activity() {
         setContentView(root)
     }
 
+    override fun onResume() {
+        super.onResume()
+        SyncStatus.listener = { s -> runOnUiThread { status.text = s } }
+        status.text = SyncStatus.text
+    }
+
+    override fun onPause() {
+        super.onPause()
+        SyncStatus.listener = null
+    }
+
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
         if (requestCode == reqCapture && resultCode == RESULT_OK && data != null) {
@@ -50,9 +61,9 @@ class MainActivity : Activity() {
                 .putExtra("data", data)
                 .putExtra("code", code)
             if (Build.VERSION.SDK_INT >= 26) startForegroundService(svc) else startService(svc)
-            status.text = "Running. Enter code $code on the console."
+            SyncStatus.set("Running. Enter code $code on the console.")
         } else {
-            status.text = "Screen capture permission denied."
+            SyncStatus.set("Screen capture permission denied.")
         }
     }
 }
