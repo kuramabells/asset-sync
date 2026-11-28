@@ -20,6 +20,7 @@ class Signaling(private val myId: String, private val listener: Listener) {
     private val client = OkHttpClient()
     private var ws: WebSocket? = null
     private var alive = false
+    private var connectionId: String = ""
 
     fun connect() {
         val chars = "abcdefghijklmnopqrstuvwxyz0123456789"
@@ -34,11 +35,18 @@ class Signaling(private val myId: String, private val listener: Listener) {
                     "OFFER" -> {
                         val src = m.optString("src")
                         val p = m.optJSONObject("payload") ?: return
-                        listener.onOffer(src, p.optString("sdp"))
+                        connectionId = p.optString("connectionId")
+                        val sdpObj = p.optJSONObject("sdp")
+                        val sdp = sdpObj?.optString("sdp") ?: p.optString("sdp")
+                        listener.onOffer(src, sdp)
                     }
                     "CANDIDATE" -> {
                         val p = m.optJSONObject("payload") ?: return
-                        val c = IceCandidate(p.optString("sdpMid"), p.optInt("sdpMLineIndex"), p.optString("candidate"))
+                        val candObj = p.optJSONObject("candidate")
+                        val c = if (candObj != null)
+                            IceCandidate(candObj.optString("sdpMid"), candObj.optInt("sdpMLineIndex"), candObj.optString("candidate"))
+                        else
+                            IceCandidate(p.optString("sdpMid"), p.optInt("sdpMLineIndex"), p.optString("candidate"))
                         listener.onCandidate(c)
                     }
                     "ERROR", "ID-TAKEN" -> listener.onError(m.optString("type"))
@@ -64,15 +72,27 @@ class Signaling(private val myId: String, private val listener: Listener) {
     }
 
     fun sendAnswer(dst: String, sdp: String) {
-        send("ANSWER", dst, JSONObject().put("sdp", sdp).put("type", "answer"))
+        val payload = JSONObject()
+            .put("sdp", JSONObject().put("type", "answer").put("sdp", sdp))
+            .put("type", "data")
+            .put("connectionId", connectionId)
+        send("ANSWER", dst, payload)
     }
 
     fun sendCandidate(dst: String, c: IceCandidate) {
-        send("CANDIDATE", dst, JSONObject().put("candidate", c.sdp).put("sdpMid", c.sdpMid).put("sdpMLineIndex", c.sdpMLineIndex))
+        val cand = JSONObject()
+            .put("candidate", c.sdp)
+            .put("sdpMid", c.sdpMid)
+            .put("sdpMLineIndex", c.sdpMLineIndex)
+        val payload = JSONObject()
+            .put("candidate", cand)
+            .put("type", "data")
+            .put("connectionId", connectionId)
+        send("CANDIDATE", dst, payload)
     }
 
     private fun send(type: String, dst: String, payload: JSONObject) {
-        val o = JSONObject().put("type", type).put("src", myId).put("dst", dst).put("payload", payload)
+        val o = JSONObject().put("type", type).put("dst", dst).put("payload", payload)
         ws?.send(o.toString())
     }
 
