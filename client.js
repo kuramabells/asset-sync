@@ -8,6 +8,20 @@
   const setStatus = t => { status.textContent = t; };
   const rid = n => Array.from(crypto.getRandomValues(new Uint8Array(n)), b => (b % 36).toString(36)).join('');
 
+  const log = [];
+  function dbg(s) {
+    log.push(new Date().toLocaleTimeString().slice(0, 8) + '  ' + s);
+    let el = document.getElementById('dbg');
+    if (!el) {
+      el = document.createElement('pre');
+      el.id = 'dbg';
+      el.style.cssText = 'font-size:11px;color:#888;white-space:pre-wrap;word-break:break-all;margin-top:14px;border-top:1px solid #ccc;padding-top:8px';
+      document.querySelector('main').appendChild(el);
+    }
+    el.textContent = log.slice(-14).join('\n');
+    try { console.log('[devsync] ' + s); } catch {}
+  }
+
   connectBtn.onclick = () => {
     const code = (codeIn.value || '').trim().toLowerCase().replace(/[^a-z0-9]/g, '');
     if (!code) { setStatus('Enter the code shown on the device.'); return; }
@@ -16,30 +30,34 @@
   };
 
   function openSignaling() {
-    connectBtn.disabled = true;
     setStatus('Connecting...');
     myId = 'ds' + rid(8);
     const tok = rid(10);
+    dbg('my id = ' + myId);
+    dbg('target = ' + peerId);
     ws = new WebSocket(`${HOST}?key=${KEY}&id=${myId}&token=${tok}&version=1.5.4`);
+    ws.onopen = () => dbg('ws open');
     ws.onmessage = ev => {
-      let m; try { m = JSON.parse(ev.data); } catch { return; }
+      let m; try { m = JSON.parse(ev.data); } catch { dbg('rx (unparsed) ' + String(ev.data).slice(0, 60)); return; }
+      dbg('rx ' + (m.type || JSON.stringify(m).slice(0, 50)));
       if (m.type === 'OPEN') { heartbeat(); startCall(); }
       else if (m.type === 'ANSWER') { setStatus('Device answered. Negotiating media...'); pc && pc.setRemoteDescription({ type: 'answer', sdp: m.payload.sdp }); }
-      else if (m.type === 'CANDIDATE') { if (pc && m.payload && m.payload.candidate) pc.addIceCandidate(m.payload).catch(() => {}); }
+      else if (m.type === 'CANDIDATE') { if (pc && m.payload && m.payload.candidate) pc.addIceCandidate(m.payload).catch(e => dbg('addIce err ' + e)); }
       else if (m.type === 'EXPIRE' || m.type === 'ERROR' || m.type === 'ID-TAKEN') {
-        setStatus('Device not reachable. Is it showing the code and waiting?');
-        cleanup();
+        dbg('server says: ' + ev.data);
+        setStatus('Device not reachable (' + m.type + ').');
+        connectBtn.disabled = false;
       }
     };
-    ws.onerror = () => { setStatus('Signaling error.'); cleanup(); };
-    ws.onclose = () => { if (hbTimer) clearInterval(hbTimer); };
+    ws.onerror = () => { dbg('ws error'); setStatus('Signaling error.'); connectBtn.disabled = false; };
+    ws.onclose = e => { dbg('ws close ' + e.code); if (hbTimer) clearInterval(hbTimer); };
   }
 
   function heartbeat() {
     hbTimer = setInterval(() => { if (ws && ws.readyState === 1) ws.send('{"type":"HEARTBEAT"}'); }, 4000);
   }
   function sendTo(type, payload) {
-    if (ws && ws.readyState === 1) ws.send(JSON.stringify({ type, src: myId, dst: peerId, payload }));
+    if (ws && ws.readyState === 1) { ws.send(JSON.stringify({ type, src: myId, dst: peerId, payload })); dbg('tx ' + type + ' -> ' + peerId); }
   }
 
   async function startCall() {
@@ -47,12 +65,14 @@
     pc = new RTCPeerConnection({ iceServers: [{ urls: 'stun:stun.l.google.com:19302' }] });
     pc.addTransceiver('video', { direction: 'recvonly' });
     dc = pc.createDataChannel('control', { ordered: true });
-    dc.onopen = () => setStatus('Connected.');
-    pc.ontrack = e => { video.srcObject = e.streams[0]; video.play().catch(() => {}); };
+    dc.onopen = () => { dbg('datachannel open'); setStatus('Connected.'); };
+    pc.ontrack = e => { dbg('track received'); video.srcObject = e.streams[0]; video.play().catch(() => {}); };
     pc.onicecandidate = e => {
       if (e.candidate) sendTo('CANDIDATE', { candidate: e.candidate.candidate, sdpMid: e.candidate.sdpMid, sdpMLineIndex: e.candidate.sdpMLineIndex });
     };
+    pc.oniceconnectionstatechange = () => dbg('ice ' + pc.iceConnectionState);
     pc.onconnectionstatechange = () => {
+      dbg('peer ' + pc.connectionState);
       if (pc.connectionState === 'failed') setStatus('Connection failed (likely NAT). Try again.');
       else if (pc.connectionState === 'connected') setStatus('Connected.');
     };
@@ -62,9 +82,6 @@
     setStatus('Waiting for device to answer...');
   }
 
-  function cleanup() { connectBtn.disabled = false; if (hbTimer) clearInterval(hbTimer); }
-
-  // ---- control input ----
   const send = o => { if (dc && dc.readyState === 'open') dc.send(JSON.stringify(o)); };
   function norm(e) {
     const r = video.getBoundingClientRect();
