@@ -24,7 +24,7 @@
     ws.onmessage = ev => {
       let m; try { m = JSON.parse(ev.data); } catch { return; }
       if (m.type === 'OPEN') { heartbeat(); startCall(); }
-      else if (m.type === 'ANSWER') { pc && pc.setRemoteDescription({ type: 'answer', sdp: m.payload.sdp }); }
+      else if (m.type === 'ANSWER') { setStatus('Device answered. Negotiating media...'); pc && pc.setRemoteDescription({ type: 'answer', sdp: m.payload.sdp }); }
       else if (m.type === 'CANDIDATE') { if (pc && m.payload && m.payload.candidate) pc.addIceCandidate(m.payload).catch(() => {}); }
       else if (m.type === 'EXPIRE' || m.type === 'ERROR' || m.type === 'ID-TAKEN') {
         setStatus('Device not reachable. Is it showing the code and waiting?');
@@ -43,7 +43,7 @@
   }
 
   async function startCall() {
-    setStatus('Paired. Negotiating...');
+    setStatus('Signaling open. Contacting device...');
     pc = new RTCPeerConnection({ iceServers: [{ urls: 'stun:stun.l.google.com:19302' }] });
     pc.addTransceiver('video', { direction: 'recvonly' });
     dc = pc.createDataChannel('control', { ordered: true });
@@ -59,10 +59,12 @@
     const offer = await pc.createOffer();
     await pc.setLocalDescription(offer);
     sendTo('OFFER', { sdp: offer.sdp, type: 'offer' });
+    setStatus('Waiting for device to answer...');
   }
 
   function cleanup() { connectBtn.disabled = false; if (hbTimer) clearInterval(hbTimer); }
 
+  // ---- control input ----
   const send = o => { if (dc && dc.readyState === 'open') dc.send(JSON.stringify(o)); };
   function norm(e) {
     const r = video.getBoundingClientRect();
