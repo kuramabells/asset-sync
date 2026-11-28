@@ -3,7 +3,7 @@
   const codeIn = $('#code'), connectBtn = $('#connect'), status = $('#status');
   const video = $('#screen'), stage = $('#stage');
   const HOST = 'wss://0.peerjs.com/peerjs', KEY = 'peerjs';
-  let ws, pc, dc, myId, peerId, hbTimer;
+  let ws, pc, dc, myId, peerId, hbTimer, connId;
 
   const setStatus = t => { status.textContent = t; };
   const rid = n => Array.from(crypto.getRandomValues(new Uint8Array(n)), b => (b % 36).toString(36)).join('');
@@ -18,7 +18,7 @@
       el.style.cssText = 'font-size:11px;color:#888;white-space:pre-wrap;word-break:break-all;margin-top:14px;border-top:1px solid #ccc;padding-top:8px';
       document.querySelector('main').appendChild(el);
     }
-    el.textContent = log.slice(-14).join('\n');
+    el.textContent = log.slice(-16).join('\n');
     try { console.log('[devsync] ' + s); } catch {}
   }
 
@@ -26,6 +26,7 @@
     const code = (codeIn.value || '').trim().toLowerCase().replace(/[^a-z0-9]/g, '');
     if (!code) { setStatus('Enter the code shown on the device.'); return; }
     peerId = 'devsync' + code;
+    connId = 'dc_' + rid(12);
     openSignaling();
   };
 
@@ -41,8 +42,20 @@
       let m; try { m = JSON.parse(ev.data); } catch { dbg('rx (unparsed) ' + String(ev.data).slice(0, 60)); return; }
       dbg('rx ' + (m.type || JSON.stringify(m).slice(0, 50)));
       if (m.type === 'OPEN') { heartbeat(); startCall(); }
-      else if (m.type === 'ANSWER') { setStatus('Device answered. Negotiating media...'); pc && pc.setRemoteDescription({ type: 'answer', sdp: m.payload.sdp }); }
-      else if (m.type === 'CANDIDATE') { if (pc && m.payload && m.payload.candidate) pc.addIceCandidate(m.payload).catch(e => dbg('addIce err ' + e)); }
+      else if (m.type === 'ANSWER') {
+        setStatus('Device answered. Negotiating media...');
+        const p = m.payload || {};
+        const desc = (p.sdp && p.sdp.sdp) ? p.sdp : { type: 'answer', sdp: p.sdp };
+        pc && pc.setRemoteDescription(desc).catch(e => dbg('setRemote err ' + e));
+      }
+      else if (m.type === 'CANDIDATE') {
+        const p = m.payload || {};
+        const c = p.candidate;
+        if (pc && c) {
+          const cand = (typeof c === 'object') ? c : { candidate: c, sdpMid: p.sdpMid, sdpMLineIndex: p.sdpMLineIndex };
+          pc.addIceCandidate(cand).catch(e => dbg('addIce err ' + e));
+        }
+      }
       else if (m.type === 'EXPIRE' || m.type === 'ERROR' || m.type === 'ID-TAKEN') {
         dbg('server says: ' + ev.data);
         setStatus('Device not reachable (' + m.type + ').');
@@ -56,17 +69,13 @@
   function heartbeat() {
     hbTimer = setInterval(() => { if (ws && ws.readyState === 1) ws.send('{"type":"HEARTBEAT"}'); }, 4000);
   }
-  function sendTo(type, payload) {
-    if (ws && ws.readyState === 1) { ws.send(JSON.stringify({ type, src: myId, dst: peerId, payload })); dbg('tx ' + type + ' -> ' + peerId); }
+  // PeerJS-format transmission: {type, dst, payload}. No src (server adds it).
+  function sendMsg(type, payload) {
+    if (ws && ws.readyState === 1) { ws.send(JSON.stringify({ type, dst: peerId, payload })); dbg('tx ' + type + ' -> ' + peerId); }
   }
 
   async function startCall() {
     setStatus('Signaling open. Contacting device...');
-    // probe: tiny transmission first, to see if ANY transmit closes the socket
-    sendTo('CANDIDATE', { candidate: 'probe', sdpMid: '0', sdpMLineIndex: 0 });
-    await new Promise(r => setTimeout(r, 1500));
-    if (!ws || ws.readyState !== 1) { dbg('socket died after tiny probe'); return; }
-    dbg('tiny probe survived');
     pc = new RTCPeerConnection({ iceServers: [{ urls: 'stun:stun.l.google.com:19302' }] });
     pc.addTransceiver('video', { direction: 'recvonly' });
     dc = pc.createDataChannel('control', { ordered: true });
@@ -81,14 +90,21 @@
     };
     const offer = await pc.createOffer();
     await pc.setLocalDescription(offer);
-    // non-trickle: wait for all candidates to be in the SDP, then send one message
     await new Promise(res => {
       if (pc.iceGatheringState === 'complete') return res();
       const check = () => { if (pc.iceGatheringState === 'complete') { pc.removeEventListener('icegatheringstatechange', check); res(); } };
       pc.addEventListener('icegatheringstatechange', check);
       setTimeout(res, 3000);
     });
-    sendTo('OFFER', { sdp: pc.localDescription.sdp, type: 'offer' });
+    sendMsg('OFFER', {
+      sdp: { type: 'offer', sdp: pc.localDescription.sdp },
+      type: 'data',
+      connectionId: connId,
+      label: connId,
+      reliable: true,
+      serialization: 'none',
+      metadata: {}
+    });
     setStatus('Waiting for device to answer...');
   }
 
