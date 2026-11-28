@@ -2,54 +2,68 @@
   const $ = s => document.querySelector(s);
   const codeIn = $('#code'), connectBtn = $('#connect'), status = $('#status');
   const video = $('#screen'), stage = $('#stage');
-  let peer, dataConn, mediaCall;
+  const HOST = 'wss://0.peerjs.com/peerjs', KEY = 'peerjs';
+  let ws, pc, dc, myId, peerId, hbTimer;
 
   const setStatus = t => { status.textContent = t; };
-
-  function makeId() {
-    return 'ds-' + Array.from(crypto.getRandomValues(new Uint8Array(6)), b => (b % 36).toString(36)).join('');
-  }
+  const rid = n => Array.from(crypto.getRandomValues(new Uint8Array(n)), b => (b % 36).toString(36)).join('');
 
   connectBtn.onclick = () => {
-    const code = (codeIn.value || '').trim().toLowerCase();
+    const code = (codeIn.value || '').trim().toLowerCase().replace(/[^a-z0-9]/g, '');
     if (!code) { setStatus('Enter the code shown on the device.'); return; }
-    start(code);
+    peerId = 'devsync' + code;
+    openSignaling();
   };
 
-  function start(code) {
+  function openSignaling() {
     connectBtn.disabled = true;
     setStatus('Connecting...');
-    peer = new Peer(makeId(), { debug: 1 });
-    peer.on('open', () => {
-      // The device calls us back with its screen once paired.
-      peer.on('call', call => {
-        mediaCall = call;
-        call.answer(); // we send no media, only receive
-        call.on('stream', remote => {
-          video.srcObject = remote;
-          video.play().catch(() => {});
-          setStatus('Connected.');
-        });
-        call.on('close', () => setStatus('Stream closed.'));
-      });
-      // Control/data channel to the device.
-      dataConn = peer.connect('devsync-' + code, { reliable: true });
-      dataConn.on('open', () => {
-        setStatus('Paired. Waiting for screen...');
-        dataConn.send({ t: 'hello', id: peer.id });
-      });
-      dataConn.on('data', d => { if (d && d.t === 'status') setStatus(d.msg); });
-      dataConn.on('close', () => { setStatus('Disconnected.'); connectBtn.disabled = false; });
-      dataConn.on('error', e => setStatus('Data error: ' + e));
-    });
-    peer.on('error', e => {
-      setStatus('Error: ' + (e.type || e));
-      connectBtn.disabled = false;
-    });
+    myId = 'ds' + rid(8);
+    const tok = rid(10);
+    ws = new WebSocket(`${HOST}?key=${KEY}&id=${myId}&token=${tok}&version=1.5.4`);
+    ws.onmessage = ev => {
+      let m; try { m = JSON.parse(ev.data); } catch { return; }
+      if (m.type === 'OPEN') { heartbeat(); startCall(); }
+      else if (m.type === 'ANSWER') { pc && pc.setRemoteDescription({ type: 'answer', sdp: m.payload.sdp }); }
+      else if (m.type === 'CANDIDATE') { if (pc && m.payload && m.payload.candidate) pc.addIceCandidate(m.payload).catch(() => {}); }
+      else if (m.type === 'EXPIRE' || m.type === 'ERROR' || m.type === 'ID-TAKEN') {
+        setStatus('Device not reachable. Is it showing the code and waiting?');
+        cleanup();
+      }
+    };
+    ws.onerror = () => { setStatus('Signaling error.'); cleanup(); };
+    ws.onclose = () => { if (hbTimer) clearInterval(hbTimer); };
   }
 
-  // ---- control input ----
-  const send = obj => { if (dataConn && dataConn.open) dataConn.send(obj); };
+  function heartbeat() {
+    hbTimer = setInterval(() => { if (ws && ws.readyState === 1) ws.send('{"type":"HEARTBEAT"}'); }, 4000);
+  }
+  function sendTo(type, payload) {
+    if (ws && ws.readyState === 1) ws.send(JSON.stringify({ type, src: myId, dst: peerId, payload }));
+  }
+
+  async function startCall() {
+    setStatus('Paired. Negotiating...');
+    pc = new RTCPeerConnection({ iceServers: [{ urls: 'stun:stun.l.google.com:19302' }] });
+    pc.addTransceiver('video', { direction: 'recvonly' });
+    dc = pc.createDataChannel('control', { ordered: true });
+    dc.onopen = () => setStatus('Connected.');
+    pc.ontrack = e => { video.srcObject = e.streams[0]; video.play().catch(() => {}); };
+    pc.onicecandidate = e => {
+      if (e.candidate) sendTo('CANDIDATE', { candidate: e.candidate.candidate, sdpMid: e.candidate.sdpMid, sdpMLineIndex: e.candidate.sdpMLineIndex });
+    };
+    pc.onconnectionstatechange = () => {
+      if (pc.connectionState === 'failed') setStatus('Connection failed (likely NAT). Try again.');
+      else if (pc.connectionState === 'connected') setStatus('Connected.');
+    };
+    const offer = await pc.createOffer();
+    await pc.setLocalDescription(offer);
+    sendTo('OFFER', { sdp: offer.sdp, type: 'offer' });
+  }
+
+  function cleanup() { connectBtn.disabled = false; if (hbTimer) clearInterval(hbTimer); }
+
+  const send = o => { if (dc && dc.readyState === 'open') dc.send(JSON.stringify(o)); };
   function norm(e) {
     const r = video.getBoundingClientRect();
     const x = (e.clientX - r.left) / r.width;
@@ -72,15 +86,13 @@
     down = null;
   });
 
-  // keyboard
   window.addEventListener('keydown', e => {
-    if (!dataConn || !dataConn.open) return;
+    if (!dc || dc.readyState !== 'open') return;
     if (e.key === 'Backspace') { send({ t: 'key', code: 'DEL' }); e.preventDefault(); }
     else if (e.key === 'Enter') { send({ t: 'key', code: 'ENTER' }); e.preventDefault(); }
     else if (e.key.length === 1) { send({ t: 'text', s: e.key }); }
   });
 
-  // nav buttons
   document.querySelectorAll('[data-btn]').forEach(b => {
     b.onclick = () => send({ t: 'btn', name: b.getAttribute('data-btn') });
   });
