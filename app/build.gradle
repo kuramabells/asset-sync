@@ -40,6 +40,6 @@ android {
 }
 
 dependencies {
-    implementation 'io.github.webrtc-sdk:android:125.6422.07'
+    implementation 'io.github.webrtc-sdk:android:114.5735.11'
     implementation 'com.squareup.okhttp3:okhttp:4.12.0'
 }
