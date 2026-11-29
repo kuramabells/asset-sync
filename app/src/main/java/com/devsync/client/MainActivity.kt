@@ -50,6 +50,11 @@ class MainActivity : Activity() {
             val mpm = getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
             startActivityForResult(mpm.createScreenCaptureIntent(), reqCapture)
         }
+        val update = Button(this).apply { text = "Check for update"; setPadding(0, 24, 0, 0) }
+        update.setOnClickListener {
+            Updater.checkAndUpdate(this) { s -> runOnUiThread { status.text = s } }
+        }
+        val version = TextView(this).apply { text = "Build " + Updater.currentCode(this@MainActivity); textSize = 11f; setPadding(0, 8, 0, 0) }
         diag = TextView(this).apply {
             textSize = 11f
             setPadding(0, 48, 0, 0)
@@ -59,6 +64,8 @@ class MainActivity : Activity() {
         root.addView(codeView)
         root.addView(start)
         root.addView(status)
+        root.addView(update)
+        root.addView(version)
         root.addView(diag)
         setContentView(root)
 
